@@ -22,7 +22,7 @@ const token = ensureEnv("HUMANITEC_TOKEN");
 const orgId = ensureEnv("HUMANITEC_ORG");
 const appId = ensureEnv("HUMANITEC_APP");
 
-// These tests call the real Humanitec API, so the 5s default timeout is too tight.
+// These tests call the real Humanitec API: 30s per test instead of the 5s default.
 describe("action", { timeout: 30_000 }, () => {
   let branch: string;
   let humClient: ReturnType<typeof createApiClient>;
