@@ -8,6 +8,10 @@ import { ResponseError } from "@humanitec/autogen";
 
 type octokit = ReturnType<typeof getOctokit>;
 
+function isConflict(e: unknown): boolean {
+  return e instanceof ResponseError && e.response.status == 409;
+}
+
 async function createEnvironment(input: ActionInput): Promise<void> {
   const {
     orgId,
@@ -38,36 +42,57 @@ async function createEnvironment(input: ActionInput): Promise<void> {
     throw new Error(`Environment ${baseEnv.id} has never been deployed`);
   }
 
-  const createEnv = await humClient.createEnvironment({
-    orgId,
-    appId,
-    EnvironmentDefinitionRequest: {
-      from_deploy_id: baseEnv.last_deploy.id,
-      id: envId,
-      name: envId,
-      type: baseEnv.type,
-    },
-  });
-
-  console.log(`Created environment: ${createEnv.id}, ${environmentUrl}`);
+  try {
+    const createEnv = await humClient.createEnvironment({
+      orgId,
+      appId,
+      EnvironmentDefinitionRequest: {
+        from_deploy_id: baseEnv.last_deploy.id,
+        id: envId,
+        name: envId,
+        type: baseEnv.type,
+      },
+    });
+    console.log(`Created environment: ${createEnv.id}, ${environmentUrl}`);
+  } catch (e) {
+    if (!isConflict(e)) {
+      throw e;
+    }
+    // A rerun may hit an env created by an earlier, partly failed run.
+    // Keep going so the rule and GitHub deployment still get set up.
+    console.log(`Environment ${envId} already exists, ${environmentUrl}`);
+  }
 
   if (createAutomationRule) {
     const matchRef = `refs/heads/${branchName}`;
-    const createRule = await humClient.createAutomationRule({
-      orgId,
-      appId,
-      envId,
-      AutomationRuleRequest: {
-        active: true,
-        artefacts_filter: [image],
-        type: "update",
-        match_ref: matchRef,
-      },
-    });
-
-    console.log(
-      `Created auto-deployment rule for ${createRule.match_ref} and image ${createRule.artefacts_filter[0]}`,
+    // Rule IDs are server-generated, so a duplicate create won't 409.
+    // Check for an existing rule instead, to keep reruns idempotent.
+    const rules = await humClient.listAutomationRules({ orgId, appId, envId });
+    const ruleExists = rules.some(
+      (r) => r.match_ref === matchRef && r.artefacts_filter.includes(image),
     );
+
+    if (ruleExists) {
+      console.log(
+        `Auto-deployment rule for ${matchRef} and image ${image} already exists`,
+      );
+    } else {
+      const createRule = await humClient.createAutomationRule({
+        orgId,
+        appId,
+        envId,
+        AutomationRuleRequest: {
+          active: true,
+          artefacts_filter: [image],
+          type: "update",
+          match_ref: matchRef,
+        },
+      });
+
+      console.log(
+        `Created auto-deployment rule for ${createRule.match_ref} and image ${createRule.artefacts_filter[0]}`,
+      );
+    }
   }
 
   if (!octokit) {
